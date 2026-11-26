@@ -924,6 +924,7 @@ flowchart TB
     style ACT fill:#f6f8fb,stroke:#becad7,color:#192d42
     style REACT fill:#fff,stroke:#889ab0,color:#192d42
     style COMMENTS fill:#fff,stroke:#889ab0,color:#192d42
+    linkStyle default stroke:#607790,stroke-width:2px
 ```
 
 ### 9.2. Рекомендации
@@ -944,6 +945,7 @@ flowchart TB
     classDef default fill:#f4f7fb,stroke:#607790,color:#192d42
     classDef data fill:#eaf5f2,stroke:#4b796e,color:#192d42
     class C data
+    linkStyle default stroke:#607790,stroke-width:2px
 ```
 
 **Штатная сборка при промахе.** Feed читает историю из UserHistory, получает метаданные просмотров через Video API и актуальные лайки через Reactions API. На этих данных он выбирает недавние ролики для ANN и вычисляет веса тегов пользователя. У каждого источника свой L1 (§7.1). Для похожих роликов Search API возвращает ID и сходство, метаданные соседей Feed запрашивает пакетом у Video API. Три других генератора используют готовые списки и метаданные CandidatePool. При пустой истории остаются популярные и новые.
@@ -972,6 +974,7 @@ flowchart TB
     classDef default fill:#f4f7fb,stroke:#607790,color:#192d42
     classDef data fill:#eaf5f2,stroke:#4b796e,color:#192d42
     class H,CP,FC data
+    linkStyle default stroke:#607790,stroke-width:2px
 ```
 
 Если ролик вошёл и в похожие, и в популярные, CatBoost оценивает его один раз с признаками обоих источников. Если модель вернула ошибку или превысила таймаут 50 мс, Feed записывает в FeedCache порядок, в котором набрал кандидатов из локальных списков. При недоступности самого Redis сервис подбирает соседей через Search API и дополняет их региональной подборкой из Ceph через внутренний NGINX. Порядок и позиция резервной страницы хранятся в защищённом курсоре (§10.3).
@@ -995,6 +998,7 @@ flowchart TB
     class R,C,I,CH data
     classDef topic fill:#fff4dc,stroke:#926019,color:#192d42
     class K,KS topic
+    linkStyle default stroke:#607790,stroke-width:2px
 ```
 
 Сборщик применяет версии карточек и счётчиков. После сбоя он восстанавливает данные через Video API и Statistics API и дочитывает журнал. При смене модели эмбеддингов поиск строит новый индекс из каталога и изменений, проверяет его и переключает alias. Начатые запросы дочитывают прежний индекс.
@@ -1029,6 +1033,7 @@ flowchart TB
     classDef topic fill:#fff4dc,stroke:#926019,color:#192d42
     class K topic
     style VIDEO fill:#f6f8fb,stroke:#becad7,color:#192d42
+    linkStyle default stroke:#607790,stroke-width:2px
 ```
 
 Video API подтверждает приём после проверки оригинала и одной условной записи `ACCEPTED`, заданий и outbox в `VideoProcessingState`. При повторе он использует ту же сессию и задания (§7.2). Relay доставляет задания в Kafka.
@@ -1064,6 +1069,7 @@ flowchart TB
     classDef topic fill:#fff4dc,stroke:#926019,color:#192d42
     class KI,KO topic
     style VIDEO fill:#f6f8fb,stroke:#becad7,color:#192d42
+    linkStyle default stroke:#607790,stroke-width:2px
 ```
 
 Компонент публикации читает сохранённый `READY` и одной условной записью в `VideoById` фиксирует `PUBLISHED`, версию и outbox (§7.2). Relay публикует «Изменение каталога» в `Kafka · каталог`. Его читают индексаторы поиска (§9.4) и сборщик CandidatePool (§9.2).
@@ -1085,6 +1091,7 @@ flowchart TB
     classDef data fill:#eaf5f2,stroke:#4b796e,color:#192d42
     class C,DB data
     style VIDEO fill:#f6f8fb,stroke:#becad7,color:#192d42
+    linkStyle default stroke:#607790,stroke-width:2px
 ```
 
 ### 9.4. Поиск
@@ -1105,6 +1112,7 @@ flowchart TB
     classDef data fill:#eaf5f2,stroke:#4b796e,color:#192d42
     class TS,VS data
     style SEARCH fill:#f6f8fb,stroke:#becad7,color:#192d42
+    linkStyle default stroke:#607790,stroke-width:2px
 ```
 
 **Обновление и сверка.** Relay каталога публикует «Изменение каталога» из outbox после записи в `VideoById`. В поиске текстовый индексатор применяет полное состояние карточки, а обработчик эмбеддингов обновляет вектор по названию и тегам. При удалении оба учитывают версию отметки удаления. Поиск проверяет ответы Bulk и продвигает позицию после подтверждения записи или проверки, что в индексе уже есть эта или более новая версия.
@@ -1121,6 +1129,7 @@ flowchart LR
     class T,OS data
     classDef topic fill:#fff4dc,stroke:#926019,color:#192d42
     class K topic
+    linkStyle default stroke:#607790,stroke-width:2px
 ```
 
 **Фоновая сверка индексов.** Отдельный процесс сервиса поиска сравнивает версии в обоих индексах с каталогом через Video API. Для векторов он также проверяет версию модели. При расхождении процесс отправляет в отдельный топик Kafka задание с `video_id` и нужным индексом. Текстовый индексатор или обработчик эмбеддингов получает задание, запрашивает актуальное состояние видео через Video API и обновляет свой индекс либо применяет удаление. Повтор задания безопасен: обработчик учитывает версии и не заменяет более новую запись устаревшей.
@@ -1139,6 +1148,7 @@ flowchart LR
     class OS,OS2 data
     classDef topic fill:#fff4dc,stroke:#926019,color:#192d42
     class K topic
+    linkStyle default stroke:#607790,stroke-width:2px
 ```
 
 ### 9.5. Действия пользователя, счётчики и DWH
@@ -1167,6 +1177,7 @@ flowchart LR
     class Q,K topic
     style RX fill:#f6f8fb,stroke:#becad7,color:#192d42
     style CM fill:#f6f8fb,stroke:#becad7,color:#192d42
+    linkStyle default stroke:#607790,stroke-width:2px
 ```
 
 **Что меняется после просмотра.** Клиент отправляет `event_id`, `video_id`, время и длительность просмотра в Event API. Ответ после `acks=all` подтверждает приём события. Далее потребители независимо обновляют историю по `user_id`, публичные счётчики по `video_id` и аналитику. Просмотр влияет на следующую сборку после записи в `UserHistory`.
@@ -1196,6 +1207,7 @@ flowchart TB
     class CL,HS,SC,CH data
     classDef topic fill:#fff4dc,stroke:#926019,color:#192d42
     class K,KS topic
+    linkStyle default stroke:#607790,stroke-width:2px
 ```
 
 Обработчик истории записывает каждый просмотр из Kafka в ScyllaDB. Повтор попадает в ту же строку по исходному ключу, а старые строки удаляются по правилам §6.5. Обработчик счётчиков по `video_id` из события находит свои текущие значения, применяет изменение и публикует новые значения с версией. Он восстанавливает локальное состояние из журнала изменений Kafka (§6.6). Приёмник счётчиков записывает в ScyllaDB только более новые снимки. Загрузчик DWH берёт исходные события из Kafka и подтверждает позицию чтения после записи пачки в ClickHouse. Использование снимков счётчиков и аналитической выборки показано в [§9.2](#92-рекомендации), порядок повторов описан в [§10.2](#102-асинхронные-потоки).
