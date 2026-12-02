@@ -823,109 +823,122 @@ Prometheus работает на резервируемых узлах реги�
 
 ### 9.1. Обзор сервисов
 
-Клиент запрашивает страницу ленты через Feed API, скачивает ролик с CDN и отдельно сообщает результат просмотра в Event API. Kafka доставляет просмотр обработчикам истории, счётчиков и аналитики. При следующей сборке ленты Feed API читает обновлённую историю. До исчерпания списка или истечения `FeedCache` страницы сохраняют прежний порядок.
-
-R и W обозначают чтение и запись. Обработчик реакций и relay комментариев показаны дважды, рядом со своими хранилищами и у общей Kafka. Повторяющиеся имена обозначают те же компоненты или таблицы.
+Клиент обращается к публичным API через LVS и NGINX. Синие стрелки показывают внутренние вызовы по gRPC (§4.1), пунктир — передачу сообщений через Kafka. R и W обозначают чтение и запись.
 
 ```mermaid
-%%{init: {"flowchart":{"curve":"linear","nodeSpacing":13,"rankSpacing":20,"padding":7,"subGraphTitleMargin":{"top":6,"bottom":20}}}}%%
+%%{init: {"flowchart":{"curve":"linear","nodeSpacing":16,"rankSpacing":35,"padding":8,"subGraphTitleMargin":{"top":4,"bottom":18}}}}%%
 flowchart TB
-    subgraph VIEW["Лента и пользовательские события"]
-        direction TB
-        C["Клиент"] -->|"HTTPS"| N["LVS → NGINX API"]
-        N -->|"Страница ленты"| F["Рекомендации<br/>Feed API"]
-        N -->|"Просмотр"| E["Event API"]
-        E -->|"W · просмотр"| K["Kafka · события"]
-        RH["Реакции<br/>Обработчик реакций"] -. "Изменение лайка" .-> K
-        CR["Комментарии<br/>Relay комментариев"] -. "Новый комментарий" .-> K
-        K -. "Просмотры" .-> H["Рекомендации<br/>Обработчик истории"]
-        K -.-> S["Статистика<br/>Обработчик счётчиков"]
-        K -.-> D["Аналитика<br/>Загрузчик DWH"]
-        F -->|"R/W · порядок"| FC[("Redis<br/>FeedCache")]
-        F -->|"R · при сборке"| HS[("ScyllaDB<br/>UserHistory")]
-        H -->|"W · просмотры"| HS
-        S -. "Снимки" .-> KS["Kafka · снимки"]
-        KS -.-> SW["Статистика<br/>Приёмник счётчиков"]
-        SW -->|"W · снимок"| SC[("ScyllaDB<br/>VideoCounterById")]
-        D -->|"W · пачки"| DW[("ClickHouse<br/>ProductEvent")]
+    subgraph REC["Рекомендации"]
+        F["Feed API"]
+        FC[("Redis · FeedCache")]
+        CP[("Redis · CandidatePool")]
+        HS[("ScyllaDB · UserHistory")]
+        B["Сборщик подборок"]
+        H["Обработчик истории"]
+    end
+    subgraph RX["Реакции"]
+        RA["Reactions API"]
+        RS[("ScyllaDB · UserVideoState")]
+        RH["Обработчик реакций"]
+    end
+    subgraph SEARCH["Поиск"]
+        Q["Search API"]
+        I[("OpenSearch<br/>текст и ANN")]
+        IX["Индексаторы"]
+    end
+    subgraph VIDEO["Видео"]
+        V["Video API<br/>R/W · Redis, кэш карточек"]
+        VB[("ScyllaDB · VideoById")]
+        P["Обработка и публикация"]
+        REL["Relay каталога"]
+    end
+    subgraph AUTH["Авторизация"]
+        A["Auth API"]
+        LOGIN[("ScyllaDB · LoginReservation")]
+        SESSION[("ScyllaDB · AuthByUser")]
+    end
+    subgraph USERS["Пользователи"]
+        UA["Users API"]
+        USER[("ScyllaDB · UserById")]
+    end
+    subgraph COMMENTS["Комментарии"]
+        CA["Comments API"]
+        CD[("ScyllaDB<br/>CommentByVideoBucketStripe")]
+        CR["Relay комментариев"]
+    end
+    subgraph STATS["Статистика"]
+        S["Обработчик счётчиков"]
+        CW["Приёмник счётчиков"]
+        ST["Statistics API"]
+        COUNTERS[("ScyllaDB · VideoCounterById")]
+    end
+    subgraph DWH["Аналитика"]
+        D["Загрузчик DWH"]
+        EVENTS[("ClickHouse · ProductEvent")]
     end
 
-    subgraph READ["Поиск и карточки видео"]
-        direction LR
-        NS["NGINX API"] -->|"Поиск по тексту"| Q
-        FR["Рекомендации<br/>Feed API"] -->|"ANN · соседи"| Q
-        Q["Поиск<br/>Search API"] -->|"R · индекс"| I[("OpenSearch<br/>текстовый / ANN")]
-        Q -->|"Карточки"| V
-        FR -->|"Карточки"| V
-        V["Видео<br/>Video API"] -->|"R/W · кэш"| VC[("Redis<br/>кэш карточек")]
-        V -->|"R · статус и карточки"| VB[("ScyllaDB<br/>VideoById")]
-    end
+    F ==>|"лайки"| RA
+    F ==>|"похожие ролики"| Q
+    F ==>|"теги и карточки"| V
+    Q ==>|"карточки по ID"| V
+    A ==>|"создать и активировать аккаунт"| UA
 
-    subgraph MEDIA["Доставка видео"]
-        direction LR
-        CM["Клиент"] -->|"GET"| CDN["CDN<br/>edge / shield"]
-        CDN -->|"Промах"| O["NGINX origin"]
-        O -->|"S3 · R"| M[("Ceph<br/>варианты видео")]
-    end
+    A -->|"R/W · логин"| LOGIN
+    A -->|"R/W · сессии"| SESSION
+    UA -->|"R/W · аккаунт по user_id"| USER
 
-    subgraph PUB["Загрузка и публикация"]
-        direction TB
-        VU["Видео · Video API"] -->|"W · сессия и outbox"| PS[("ScyllaDB<br/>VideoProcessingState")]
-        U["Видео · Upload"] -->|"W · прогресс"| PS
-        U -->|"S3 · W · части"| MS[("Ceph<br/>staging")]
-        JR["Видео · Relay заданий"] -->|"R · outbox"| PS
-        JR -. "Задания" .-> J["Kafka · задания"]
-        J -.-> W["Видео<br/>FFmpeg и проверка копий"]
-        W -->|"Все копии готовы"| P["Видео · публикация"]
-        P -->|"W · статус и outbox"| DB[("ScyllaDB<br/>VideoById")]
-        PS ~~~ R
-        R["Видео · Relay каталога"] -->|"R · outbox"| DB
-        R -. "Изменение каталога" .-> CK["Kafka · каталог"]
-        CK -.-> IX["Поиск<br/>Индексаторы"]
-        CK -.-> CP["Рекомендации<br/>Сборщик CandidatePool"]
-    end
-
-    subgraph ACC["Аккаунты"]
-        direction LR
-        A["Авторизация<br/>Auth API"] -->|"Регистрация"| UA["Пользователи<br/>Users API"]
-        A -->|"R/W · логин и сессии"| AD[("ScyllaDB<br/>Auth")]
-        UA -->|"R/W · аккаунт"| UD[("ScyllaDB<br/>UserById")]
-    end
-
-    subgraph ACT["Лайки и комментарии"]
-        direction TB
-        subgraph REACT["Реакции"]
-            direction TB
-            RA["Reactions API"] -->|"R · лайк и результат"| RD[("ScyllaDB<br/>UserVideoState")]
-            RA -->|"W · команда"| LK["Kafka · команды лайка"]
-            LK -.-> RHA["Обработчик реакций"]
-            RHA -->|"W · состояние и квитанция"| RD
-        end
-        subgraph COMMENTS["Комментарии"]
-            direction TB
-            CA["Comments API"] -->|"R · страница<br/>W · комментарий + outbox"| CD[("ScyllaDB<br/>комментарии")]
-            CRA["Relay комментариев"] -->|"R · outbox"| CD
-        end
-    end
-
-    %% Невидимые связи задают порядок сценариев сверху вниз.
-    VIEW ~~~ ACT ~~~ READ ~~~ MEDIA ~~~ PUB ~~~ ACC
+    F -->|R/W| FC
+    F -->|R| CP
+    F -->|R| HS
+    B -->|W| CP
+    H -->|W| HS
+    Q -->|R| I
+    IX -->|W| I
+    V -->|"R · статус"| VB
+    P -->|"W · статус и outbox"| VB
+    REL -->|"R · outbox"| VB
+    REL -.-> CK["Kafka · каталог"]
+    CK -.-> IX
+    CK -.-> B
+    RA -->|R| RS
+    RA -. "Kafka · команды лайка" .-> RH
+    RH -->|W| RS
+    RH -. "лайк" .-> K["Kafka · события"]
+    CA -->|"R · страница<br/>W · комментарий и outbox"| CD
+    CR -->|"R · outbox"| CD
+    CR -. "комментарий" .-> K
+    E["Event API"] -. "просмотр" .-> K
+    K -. "просмотры" .-> H
+    K -.-> S
+    K -. "исходные события" .-> D
+    D -->|"W · пачка событий"| EVENTS
+    S -.-> KS["Kafka · снимки"]
+    KS -.-> CW
+    CW -->|"W · снимок"| COUNTERS
+    ST -->|"R · счётчики"| COUNTERS
+    KS -.-> B
 
     classDef default fill:#f4f7fb,stroke:#607790,color:#192d42
     classDef data fill:#eaf5f2,stroke:#4b796e,color:#192d42
     classDef topic fill:#fff4dc,stroke:#926019,color:#192d42
-    class FC,HS,RD,CD,SC,DW,I,VC,VB,M,PS,MS,DB,AD,UD data
-    class LK,K,KS,J,CK topic
-    style VIEW fill:#f6f8fb,stroke:#becad7,color:#192d42
-    style READ fill:#f6f8fb,stroke:#becad7,color:#192d42
-    style MEDIA fill:#f6f8fb,stroke:#becad7,color:#192d42
-    style PUB fill:#f6f8fb,stroke:#becad7,color:#192d42
-    style ACC fill:#f6f8fb,stroke:#becad7,color:#192d42
-    style ACT fill:#f6f8fb,stroke:#becad7,color:#192d42
-    style REACT fill:#fff,stroke:#889ab0,color:#192d42
-    style COMMENTS fill:#fff,stroke:#889ab0,color:#192d42
+    class FC,CP,HS,RS,I,VB,CD,LOGIN,SESSION,USER,COUNTERS,EVENTS data
+    class K,CK,KS topic
+    style REC fill:#f8fafc,stroke:#aebcca,stroke-width:1px,color:#192d42
+    style RX fill:#f8fafc,stroke:#aebcca,stroke-width:1px,color:#192d42
+    style SEARCH fill:#f8fafc,stroke:#aebcca,stroke-width:1px,color:#192d42
+    style VIDEO fill:#f8fafc,stroke:#aebcca,stroke-width:1px,color:#192d42
+    style AUTH fill:#f8fafc,stroke:#aebcca,stroke-width:1px,color:#192d42
+    style USERS fill:#f8fafc,stroke:#aebcca,stroke-width:1px,color:#192d42
+    style COMMENTS fill:#f8fafc,stroke:#aebcca,stroke-width:1px,color:#192d42
+    style STATS fill:#f8fafc,stroke:#aebcca,stroke-width:1px,color:#192d42
+    style DWH fill:#f8fafc,stroke:#aebcca,stroke-width:1px,color:#192d42
     linkStyle default stroke:#607790,stroke-width:2px
+    linkStyle 0,1,2,3,4 stroke:#407fb4,stroke-width:4px
 ```
+
+Части ролика клиент передаёт через выделенный NGINX в Upload. Приём оригинала, кодирование и проверка копий показаны в [§9.3](#93-загрузка-обработка-и-публикация-видео). После публикации ролика relay каталога отправляет событие в Kafka. Индексаторы обновляют OpenSearch, где Search API ищет ролики по тексту и по сходству. Сборщик CandidatePool по тому же событию обновляет подборки в Redis, которые читает Feed API.
+
+Клиент скачивает ролик с CDN и отдельно отправляет просмотр в Event API. Из Kafka просмотр попадает в обработчик истории, который записывает его в `UserHistory`. Feed API учтёт просмотр при следующей сборке. Пока в `FeedCache` есть готовые страницы и срок кэша не истёк, клиент листает ленту в прежнем порядке.
 
 ### 9.2. Рекомендации
 
@@ -977,7 +990,6 @@ flowchart TB
     linkStyle default stroke:#607790,stroke-width:2px
 ```
 
-Если ролик вошёл и в похожие, и в популярные, CatBoost оценивает его один раз с признаками обоих источников. Если модель вернула ошибку или превысила таймаут 50 мс, Feed записывает в FeedCache порядок, в котором набрал кандидатов из локальных списков. При недоступности самого Redis сервис подбирает соседей через Search API и дополняет их региональной подборкой из Ceph через внутренний NGINX. Порядок и позиция резервной страницы хранятся в защищённом курсоре (§10.3).
 
 **Подготовка данных.** Каталог и снимки счётчиков обновляют `CandidatePool`. Индексаторы поиска и выгрузка из DWH подготавливают два других входа для рекомендаций — векторный индекс для подбора соседей и модель для ранжирования.
 
@@ -1001,7 +1013,7 @@ flowchart TB
     linkStyle default stroke:#607790,stroke-width:2px
 ```
 
-Сборщик применяет версии карточек и счётчиков. После сбоя он восстанавливает данные через Video API и Statistics API и дочитывает журнал. При смене модели эмбеддингов поиск строит новый индекс из каталога и изменений, проверяет его и переключает alias. Начатые запросы дочитывают прежний индекс.
+Сборщик применяет версии карточек и счётчиков. После сбоя он восстанавливает данные через Video API и Statistics API и дочитывает журнал.
 
 ### 9.3. Загрузка, обработка и публикация видео
 
@@ -1209,8 +1221,6 @@ flowchart TB
     class K,KS topic
     linkStyle default stroke:#607790,stroke-width:2px
 ```
-
-Обработчик истории записывает каждый просмотр из Kafka в ScyllaDB. Повтор попадает в ту же строку по исходному ключу, а старые строки удаляются по правилам §6.5. Обработчик счётчиков по `video_id` из события находит свои текущие значения, применяет изменение и публикует новые значения с версией. Он восстанавливает локальное состояние из журнала изменений Kafka (§6.6). Приёмник счётчиков записывает в ScyllaDB только более новые снимки. Загрузчик DWH берёт исходные события из Kafka и подтверждает позицию чтения после записи пачки в ClickHouse. Использование снимков счётчиков и аналитической выборки показано в [§9.2](#92-рекомендации), порядок повторов описан в [§10.2](#102-асинхронные-потоки).
 
 ## 10. Обеспечение надёжности
 
